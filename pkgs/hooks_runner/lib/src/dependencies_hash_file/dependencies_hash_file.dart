@@ -62,6 +62,8 @@ class DependenciesHashFile {
     Uri? modifiedAfterTimeStamp;
     for (final uri in fileSystemEntities) {
       int hash;
+      int? size;
+      DateTime? lastModified;
       if ((await _fileSystem.fileSystemEntity(uri).lastModified(_fileSystem))
           .isAfter(fileSystemValidBeforeLastModified)) {
         hash = _hashLastModifiedAfterCutoff;
@@ -70,19 +72,47 @@ class DependenciesHashFile {
         if (_isDirectoryPath(uri.path)) {
           hash = await _hashDirectory(uri);
         } else {
+          final file = _fileSystem.file(uri);
+          final stat = await file.stat();
+          if (stat.type == FileSystemEntityType.file) {
+            size = stat.size;
+            lastModified = stat.modified;
+          }
           hash = await _hashFile(uri);
         }
       }
-      _hashes.files.add(FilesystemEntityHash(uri, hash));
+      _hashes.files.add(
+        FilesystemEntityHash(
+          uri,
+          hash,
+          size: size,
+          lastModified: lastModified,
+        ),
+      );
     }
     for (final uri in outputFiles) {
       int hash;
+      int? size;
+      DateTime? lastModified;
       if (_isDirectoryPath(uri.path)) {
         hash = await _hashDirectory(uri);
       } else {
+        final file = _fileSystem.file(uri);
+        final stat = await file.stat();
+        if (stat.type == FileSystemEntityType.file) {
+          size = stat.size;
+          lastModified = stat.modified;
+        }
         hash = await _hashFile(uri);
       }
-      _hashes.files.add(FilesystemEntityHash(uri, hash));
+      _hashes.files.add(
+        FilesystemEntityHash(
+          uri,
+          hash,
+          size: size,
+          lastModified: lastModified,
+        ),
+      );
     }
     for (final entry in environment.entries) {
       _hashes.environment.add(
@@ -111,6 +141,17 @@ class DependenciesHashFile {
               return 'Directory contents changed: ${uri.toFilePath()}.';
             }
           } else {
+            final file = _fileSystem.file(uri);
+            final stat = await file.stat();
+            if (savedHash.size != null &&
+                savedHash.lastModified != null &&
+                savedHashValue != _hashLastModifiedAfterCutoff &&
+                savedHashValue != _hashNotExists &&
+                stat.type == FileSystemEntityType.file &&
+                stat.size == savedHash.size &&
+                stat.modified.isAtSameMomentAs(savedHash.lastModified!)) {
+              continue;
+            }
             final hashValue = await _hashFile(uri);
             if (savedHashValue != hashValue) {
               return 'File contents changed: ${uri.toFilePath()}.';
@@ -247,26 +288,66 @@ class FileSystemHashes {
 ///
 /// [Directory] hashes are a hash of the names of the direct children.
 class FilesystemEntityHash {
-  FilesystemEntityHash(this.path, this.hash);
+  FilesystemEntityHash(
+    this.path,
+    this.hash, {
+    this.size,
+    this.lastModified,
+  });
 
   factory FilesystemEntityHash._fromJson(Map<String, Object> json) =>
       FilesystemEntityHash(
         _fileSystemPathToUri(json[_pathKey] as String),
         json[_hashKey] as int,
+        size: json[_sizeKey] as int?,
+        lastModified: switch (json[_lastModifiedKey]) {
+          final int us => DateTime.fromMicrosecondsSinceEpoch(us),
+          _ => null,
+        },
       );
 
   static const _pathKey = 'path';
   static const _hashKey = 'hash';
+  static const _sizeKey = 'size';
+  static const _lastModifiedKey = 'last_modified';
 
   final Uri path;
 
   /// A 64 bit hash.
   final int hash;
 
+  /// File size in bytes, or null if not applicable or not recorded.
+  final int? size;
+
+  /// Last modification timestamp, or null if not applicable or not recorded.
+  final DateTime? lastModified;
+
   Object toJson() => <String, Object>{
     _pathKey: path.toFilePath(),
     _hashKey: hash,
+    _sizeKey: ?size,
+    _lastModifiedKey: ?lastModified?.microsecondsSinceEpoch,
   };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is FilesystemEntityHash &&
+          other.path == path &&
+          other.hash == hash &&
+          other.size == size &&
+          (other.lastModified == lastModified ||
+              (other.lastModified != null &&
+                  lastModified != null &&
+                  other.lastModified!.isAtSameMomentAs(lastModified!))));
+
+  @override
+  int get hashCode => Object.hash(
+    path,
+    hash,
+    size,
+    lastModified?.microsecondsSinceEpoch,
+  );
 }
 
 class EnvironmentVariableHash {
